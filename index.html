@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gemini 智慧對話助手</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@300;400;500;700&display=swap');
+        
+        body {
+            font-family: 'Noto Sans TC', sans-serif;
+            background-color: #f8fafc;
+        }
+
+        .chat-scroll {
+            height: calc(100vh - 220px);
+        }
+
+        .message-bubble {
+            max-width: 85%;
+            animation: slideIn 0.3s ease-out forwards;
+        }
+
+        @keyframes slideIn {
+            from { opacity: 0; transform: translateY(8px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        .dot-pulse {
+            animation: pulse 1.5s infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 0.4; transform: scale(0.8); }
+            50% { opacity: 1; transform: scale(1.1); }
+        }
+    </style>
+</head>
+<body class="h-screen flex flex-col">
+
+    <!-- 頂部設置區 -->
+    <nav class="bg-white border-b border-gray-200 px-4 py-3 shadow-sm">
+        <div class="max-w-4xl mx-auto flex flex-col md:flex-row gap-3">
+            <div class="flex-1 relative">
+                <i class="fas fa-key absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"></i>
+                <input type="password" id="apiKey" placeholder="請在此輸入 Gemini API Key..." 
+                       class="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none text-sm">
+            </div>
+            <div class="w-full md:w-48 relative">
+                <i class="fas fa-wand-magic-sparkles absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"></i>
+                <select id="chatStyle" class="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none text-sm bg-white appearance-none">
+                    <option value="friendly">親切助手</option>
+                    <option value="professional">專業顧問</option>
+                    <option value="concise">簡潔明瞭</option>
+                    <option value="humorous">幽默風趣</option>
+                </select>
+            </div>
+        </div>
+    </nav>
+
+    <!-- 對話內容區 -->
+    <main id="chatWindow" class="flex-1 overflow-y-auto chat-scroll p-4 space-y-6">
+        <div class="max-w-4xl mx-auto" id="messageList">
+            <!-- 初始欢迎语 -->
+            <div class="flex justify-start mb-6">
+                <div class="message-bubble bg-white border border-gray-200 px-4 py-3 rounded-2xl rounded-tl-none shadow-sm text-gray-700">
+                    你好！我是你的 Gemini 智慧助手。請在上方設定 API Key，然後我們就可以開始對話囉！😊
+                </div>
+            </div>
+        </div>
+
+        <!-- 思考中動畫 (隱藏) -->
+        <div id="thinkingIndicator" class="hidden max-w-4xl mx-auto flex justify-start">
+            <div class="bg-white border border-gray-200 px-4 py-3 rounded-2xl rounded-tl-none shadow-sm flex items-center gap-2">
+                <span class="text-sm text-gray-500">思考中</span>
+                <div class="flex gap-1">
+                    <div class="w-2 h-2 bg-indigo-400 rounded-full dot-pulse"></div>
+                    <div class="w-2 h-2 bg-indigo-500 rounded-full dot-pulse" style="animation-delay: 0.2s"></div>
+                    <div class="w-2 h-2 bg-indigo-600 rounded-full dot-pulse" style="animation-delay: 0.4s"></div>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <!-- 輸入欄位 -->
+    <footer class="bg-white border-t border-gray-200 p-4">
+        <div class="max-w-4xl mx-auto flex gap-2">
+            <textarea id="userInput" rows="1" placeholder="輸入訊息..." 
+                      class="flex-1 px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none resize-none max-h-32"></textarea>
+            <button id="sendBtn" class="bg-indigo-600 text-white px-5 py-2 rounded-xl hover:bg-indigo-700 transition-colors flex items-center justify-center shadow-lg active:scale-95">
+                <i class="fas fa-paper-plane"></i>
+            </button>
+        </div>
+    </footer>
+
+    <script>
+        const messageList = document.getElementById('messageList');
+        const userInput = document.getElementById('userInput');
+        const sendBtn = document.getElementById('sendBtn');
+        const apiKeyInput = document.getElementById('apiKey');
+        const chatStyleSelect = document.getElementById('chatStyle');
+        const thinkingIndicator = document.getElementById('thinkingIndicator');
+        const chatWindow = document.getElementById('chatWindow');
+
+        const MODEL_NAME = "gemini-2.5-flash-preview-09-2025";
+
+        // 系統提示詞映射
+        const styleMap = {
+            friendly: "你是一個非常親切且樂於助人的助手，回答語氣要溫暖，適時加入表情符號。",
+            professional: "你是一位資深的專業顧問，回答要精確、客觀、條理清晰，避免冗長的廢話。",
+            concise: "你回答問題非常簡潔，直接切入重點，使用列表呈現。",
+            humorous: "你是一個幽默感十足的對話夥伴，喜歡開點小玩笑，讓對話保持輕鬆有趣。"
+        };
+
+        // 錯誤白話文翻譯
+        function getFriendlyError(error, status) {
+            console.error("Original Error:", error);
+            const msg = error.message || "";
+            
+            if (status === 401 || msg.includes("API_KEY_INVALID")) {
+                return "「API Key 貼錯了或是過期囉！」請檢查頂部的輸入框。";
+            }
+            if (status === 429 || msg.includes("Quota exceeded") || msg.includes("RESOURCE_EXHAUSTED")) {
+                return "「哎呀，問太快了！」API 額度暫時用完，請稍微休息幾秒再試試看。";
+            }
+            if (msg.includes("NetworkError") || msg.includes("Failed to fetch")) {
+                return "「網路好像不太通...」請檢查一下你的連線狀態。";
+            }
+            if (status === 404) {
+                return "「找不到這個模型...」可能是目前地區不支援或模型名稱有誤。";
+            }
+            return "「糟糕，發生了一點小意外！」我現在沒辦法回答，請再試一次看看。";
+        }
+
+        // 自動調整文字框高度
+        userInput.addEventListener('input', function() {
+            this.style.height = 'auto';
+            this.style.height = (this.scrollHeight) + 'px';
+        });
+
+        // 添加訊息到介面
+        function appendMessage(role, text, isError = false) {
+            const wrapper = document.createElement('div');
+            wrapper.className = `flex ${role === 'user' ? 'justify-end' : 'justify-start'} mb-6`;
+            
+            const bubble = document.createElement('div');
+            bubble.className = `message-bubble px-4 py-3 rounded-2xl shadow-sm ${
+                role === 'user' 
+                ? 'bg-indigo-600 text-white rounded-tr-none' 
+                : isError 
+                    ? 'bg-red-50 text-red-600 border border-red-100 rounded-tl-none' 
+                    : 'bg-white border border-gray-200 text-gray-700 rounded-tl-none'
+            }`;
+            
+            bubble.innerText = text;
+            wrapper.appendChild(bubble);
+            messageList.appendChild(wrapper);
+            
+            // 平滑滾動到底部
+            chatWindow.scrollTo({ top: chatWindow.scrollHeight, behavior: 'smooth' });
+        }
+
+        // 發送請求
+        async function sendMessage() {
+            const text = userInput.value.trim();
+            const apiKey = apiKeyInput.value.trim();
+
+            if (!text) return;
+            if (!apiKey) {
+                appendMessage('ai', "「請先貼上 API Key 喔！」沒有它我沒辦法幫你。", true);
+                return;
+            }
+
+            // 1. 顯示使用者訊息
+            appendMessage('user', text);
+            userInput.value = '';
+            userInput.style.height = 'auto';
+
+            // 2. 顯示思考中
+            thinkingIndicator.classList.remove('hidden');
+            chatWindow.scrollTo({ top: chatWindow.scrollHeight, behavior: 'smooth' });
+
+            // 3. API 串接
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL_NAME}:generateContent?key=${apiKey}`;
+            const systemPrompt = styleMap[chatStyleSelect.value];
+            
+            const payload = {
+                contents: [{ parts: [{ text: text }] }],
+                systemInstruction: { parts: [{ text: systemPrompt }] }
+            };
+
+            let retryCount = 0;
+            const maxRetries = 5;
+
+            async function makeRequest(retries) {
+                try {
+                    const response = await fetch(url, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+
+                    const data = await response.json();
+
+                    if (!response.ok) {
+                        // 指數退避重試
+                        if ((response.status === 429 || response.status >= 500) && retries < maxRetries) {
+                            const delay = Math.pow(2, retries) * 1000;
+                            await new Promise(r => setTimeout(r, delay));
+                            return makeRequest(retries + 1);
+                        }
+                        throw { message: data.error?.message, status: response.status };
+                    }
+
+                    return data.candidates?.[0]?.content?.parts?.[0]?.text;
+                } catch (e) {
+                    throw e;
+                }
+            }
+
+            try {
+                const result = await makeRequest(0);
+                thinkingIndicator.classList.add('hidden');
+                appendMessage('ai', result || "我不知道該怎麼回應...");
+            } catch (error) {
+                thinkingIndicator.classList.add('hidden');
+                const friendlyMsg = getFriendlyError(error, error.status);
+                appendMessage('ai', friendlyMsg, true);
+            }
+        }
+
+        // 事件監聽
+        sendBtn.addEventListener('click', sendMessage);
+        userInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                sendMessage();
+            }
+        });
+    </script>
+</body>
+</html>
